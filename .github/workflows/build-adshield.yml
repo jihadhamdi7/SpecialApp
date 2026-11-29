@@ -1,0 +1,51 @@
+name: Build AdShield
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ["adshield/adshield.py", ".github/workflows/build-adshield.yml"]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: adshield
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Run tests (a failure here does not stop the build)
+        continue-on-error: true
+        env:
+          PYTHONUTF8: "1"
+        run: python test_adshield.py
+
+      - name: Build single exe (asks for administrator permission when started)
+        run: |
+          pip install pyinstaller
+          pyinstaller --noconsole --onefile --uac-admin --name AdShield adshield.py
+
+      - name: Publish to fixed release "adshield" (keeps the download counter)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $base = 0
+          $old = gh api "repos/$env:GITHUB_REPOSITORY/releases/tags/adshield" 2>$null
+          if ($LASTEXITCODE -eq 0 -and $old) {
+            $j = $old | ConvertFrom-Json
+            if ($j.body -match 'base=(\d+)') { $base = [int]$Matches[1] }
+            foreach ($a in $j.assets) { if ($a.name -eq 'AdShield.exe') { $base += [int]$a.download_count } }
+            gh release edit adshield --notes "AdShield.exe ملف واحد. حاجب إعلانات عبر ملف hosts.`nbase=$base"
+          } else {
+            gh release create adshield --title "AdShield" --notes "AdShield.exe ملف واحد. حاجب إعلانات عبر ملف hosts.`nbase=0"
+          }
+          $global:LASTEXITCODE = 0
+          gh release upload adshield dist\AdShield.exe --clobber

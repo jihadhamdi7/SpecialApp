@@ -25,6 +25,12 @@ adsrvr.org amazon-adsystem.com advertising.com openx.net smartadserver.com casal
 popads.net propellerads.com adsterra.com exoclick.com ads.yahoo.com adtechus.com lijit.com sharethrough.com yieldmo.com 33across.com contextweb.com
 an.facebook.com pubmatic.com media.net adcolony.com applovin.com unityads.unity3d.com ads.mopub.com""".split()
 
+POPUPS = """popads.net popcash.net propellerads.com propellerclick.com monetag.com oclasrv.com onclickalgo.com onclickmega.com
+adsterra.com exoclick.com exosrv.com exdynsrv.com juicyads.com trafficjunky.com clickadu.com hilltopads.net adcash.com mgid.com
+adskeeper.com revcontent.com zeropark.com adsco.re ad-maven.com admaven.com richads.com bidvertiser.com a-ads.com adspyglass.com
+evadav.com tsyndicate.com popmyads.com""".split()   # شبكات النوافذ المنبثقة والتحويلات إلى صفحات الإعلانات
+GATES = "adf.ly linkvertise.com ouo.io shorte.st bc.vc adfoc.us sh.st exe.io link-to.net".split()   # بوابات الروابط الإعلانية (اختيارية)
+
 # لا نحظر هذه أبداً (تعطّل ويندوز أو التحديثات أو اختبار الاتصال)
 PROTECTED = ("localhost", "localhost.localdomain", "local", "broadcasthost", "ip6-localhost", "ip6-loopback", "0.0.0.0",
              "microsoft.com", "windowsupdate.com", "windows.com", "windows.net", "msftconnecttest.com", "msftncsi.com", "live.com",
@@ -40,6 +46,14 @@ def norm(d):
     if d.count(":") == 1:
         d = d.split(":")[0]            # يزيل المنفذ
     return d.rstrip(".")
+
+
+def expand_block(d):
+    """حظر موقع يدوياً يشمل نسخة www أيضاً (ملف hosts لا يدعم الرموز البديلة)."""
+    d = norm(d)
+    if not DOMAIN_RE.match(d) or is_protected(d):
+        return []
+    return [d] if d.startswith("www.") else [d, "www." + d]
 
 
 def valid(d):
@@ -199,7 +213,7 @@ def check_blocked(resolver=socket.gethostbyname, host="doubleclick.net"):
 
 
 # ---- الإعدادات والقوائم المحفوظة ----
-DEFAULT_CFG = {"lists": {"adaway": True, "peterlowe": True, "stevenblack": False}, "allow": [], "block": [], "updated": ""}
+DEFAULT_CFG = {"lists": {"adaway": True, "peterlowe": True, "stevenblack": False}, "gates": False, "allow": [], "block": [], "updated": ""}
 
 
 def load_cfg(data=DATA):
@@ -210,6 +224,7 @@ def load_cfg(data=DATA):
         for k in ("allow", "block"):
             cfg[k] = [norm(x) for x in c.get(k, []) if norm(x)]
         cfg["updated"] = c.get("updated", "")
+        cfg["gates"] = bool(c.get("gates", False))
     except Exception:
         pass
     return cfg
@@ -256,7 +271,8 @@ def collect(cfg, data=DATA):
     def cached(k):
         try: return (ld / f"{k}.txt").read_text(encoding="utf-8").split()
         except OSError: return []
-    order = [list(BUILTIN)]
+    order = [list(BUILTIN), list(POPUPS)]
+    if cfg.get("gates"): order.append(list(GATES))
     for k in ("adaway", "peterlowe"):
         if cfg["lists"].get(k): order.append(cached(k))
     order.append(list(cfg["block"]))
@@ -269,7 +285,7 @@ def run_gui():
     import tkinter as tk
     from tkinter import ttk
     BG, CARD, FG, MUTED, ACC, OKC, BADC = "#0b0d22", "#151833", "#f2f3ff", "#a2a7c9", "#6d4aff", "#2ee59d", "#ff6b6b"
-    root = tk.Tk(); root.title("درع — حاجب الإعلانات"); root.configure(bg=BG); root.geometry("500x640"); root.minsize(460, 560)
+    root = tk.Tk(); root.title("درع 1.1 — حاجب الإعلانات"); root.configure(bg=BG); root.geometry("500x640"); root.minsize(460, 560)
     st = ttk.Style(root); st.theme_use("clam")
     st.configure("TFrame", background=BG); st.configure("Card.TFrame", background=CARD)
     st.configure("TLabel", background=CARD, foreground=FG, font=("Tahoma", 10)); st.configure("M.TLabel", background=CARD, foreground=MUTED, font=("Tahoma", 9))
@@ -310,6 +326,9 @@ def run_gui():
     for k, (title, _u) in LISTS.items():
         v = tk.BooleanVar(value=cfg["lists"].get(k, False)); vars_[k] = v
         ttk.Checkbutton(lc, text=title, variable=v).pack(anchor="e", pady=1)
+    gv = tk.BooleanVar(value=cfg.get("gates", False))
+    def set_gates(): cfg["gates"] = gv.get(); save_cfg(cfg); log("غيّرت خيار البوابات. أوقف الحماية ثم فعّلها ليُطبَّق.")
+    ttk.Checkbutton(lc, text="حظر بوابات الروابط الإعلانية (adf.ly وlinkvertise…) — قد يمنع فتح روابط تمر بها", variable=gv, command=set_gates).pack(anchor="e", pady=1)
     updlbl = ttk.Label(lc, text="آخر تحديث: " + (cfg["updated"] or "لم يتم بعد"), style="M.TLabel"); updlbl.pack(anchor="e", pady=(4, 2))
     def do_update():
         for k, v in vars_.items(): cfg["lists"][k] = v.get()
@@ -332,12 +351,14 @@ def run_gui():
         d = norm(ent.get())
         if not DOMAIN_RE.match(d): log("اكتب نطاقاً صحيحاً مثل example.com"); return
         other = "block" if kind == "allow" else "allow"
-        if d in cfg[other]: cfg[other].remove(d)
-        if d not in cfg[kind]: cfg[kind].append(d)
+        for x in (expand_block(d) if kind == "block" else [d]):
+            if x in cfg[other]: cfg[other].remove(x)
+            if x not in cfg[kind]: cfg[kind].append(x)
         save_cfg(cfg); ent.delete(0, "end")
         log(("استُثني: " if kind == "allow" else "سيُحظر: ") + d + " — اضغط إيقاف ثم تفعيل لتطبيقه.")
     ttk.Button(row, text="حظر", command=lambda: edit("block")).pack(side="left", padx=(4, 0))
     ttk.Button(row, text="استثناء", command=lambda: edit("allow")).pack(side="left")
+    ttk.Label(root, text="النوافذ المنبثقة داخل الصفحات (عند الضغط على «تحميل»): استعمل Firefox مع uBlock Origin أو متصفح Brave.", background=BG, foreground=MUTED, font=("Tahoma", 9), wraplength=440, justify="right").pack(anchor="e", padx=16, pady=(2, 0))
     bt = ttk.Frame(root); bt.pack(fill="x", padx=14, pady=4)
     def test():
         log("🧪 الحجب يعمل (doubleclick.net محجوب)." if check_blocked() else "🧪 doubleclick.net غير محجوب. فعّل الحماية وأعد تشغيل المتصفح.")
